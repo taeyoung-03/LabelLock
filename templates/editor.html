@@ -1,0 +1,33 @@
+{% extends 'base.html' %}{% block main %}
+<div class="row"><h1 id="title" style="margin:0">{{ {'review': '검수', 'label': '단독 라벨링', 'view': '샘플'}[mode] }}</h1><span id="detail" class="dim"></span></div>
+<div class="row">
+{% if mode != 'view' %}
+  {% for id, name in classes.items() %}<button data-class="{{ id }}">{{ id + 1 }} {{ name }}</button>{% endfor %}
+  <button id="undo">되돌리기</button><button id="remove">박스 삭제</button>
+{% endif %}
+{% if mode == 'review' %}
+  <span style="flex:1"></span><button id="next" class="main">다음 샘플</button><button id="approve">승인</button><button id="hold">보류</button>
+{% elif mode == 'label' %}
+  <form class="row" style="margin:0 0 0 auto"><input name="frame" placeholder="프레임 번호" size="9"><button>열기</button></form>
+  <a href="/label">다른 이미지</a>
+{% endif %}
+</div>
+<div id="message"></div>
+<div class="editor">
+  <canvas id="canvas"></canvas>
+  <aside class="card"><b>박스 <span id="count">0</span>개</b><div id="boxes" class="boxes"></div>
+  {% if mode != 'view' %}<p class="dim" style="font-size:13px">빈 곳 드래그: 새 박스<br>Shift+드래그: 박스 위에 새 박스<br>박스 드래그: 이동, 흰 점: 크기 조절<br>1·2·3: 클래스, Delete: 삭제, Ctrl+Z: 되돌리기<br>휠: 확대, 오른쪽 드래그: 화면 이동</p>{% endif %}
+  {% if mode == 'label' %}<label><input type="checkbox" id="truth"> KITTI 정답과 비교</label>
+  <div class="row" style="margin-top:8px"><button id="export" class="main">박스 값 받기</button></div>{% endif %}
+  </aside>
+</div>
+{% if mode == 'label' %}<div id="result" class="card" style="margin-top:14px" hidden>
+  <b>YOLO 형식</b> <span class="dim">클래스 중심x 중심y 너비 높이 (0~1)</span> <button id="copy">복사</button><pre id="yolo"></pre>
+  <b>픽셀 좌표</b><pre id="pixels"></pre></div>{% endif %}
+{% if mode == 'view' %}<h2>검수 이력</h2><table><tr><th>시각</th><th>사용자</th><th>동작</th><th>라벨</th><th>변경 전</th><th>변경 후</th></tr>
+{% for h in history %}<tr><td>{{ h.created_at | kst }}</td><td>{{ h.name }}</td><td>{{ h.action }}</td><td>{{ h.label_id or '' }}</td>
+{% for v in (h.before_value, h.after_value) %}<td class="dim">{% if v %}{{ classes[v.class_id] }} ({{ '%.3f, %.3f, %.3f, %.3f' % (v.x1, v.y1, v.x2, v.y2) }}){% endif %}</td>{% endfor %}</tr>
+{% else %}<tr><td colspan="6" class="dim">아직 검수하지 않은 샘플입니다.</td></tr>{% endfor %}</table>{% endif %}
+<script id="config" type="application/json">{{ {'mode': mode, 'classes': classes.values() | list, 'sampleId': sample_id, 'frame': frame | default(none)} | tojson }}</script>
+<script src="{{ url_for('static', filename='editor.js') }}"></script><script src="{{ url_for('static', filename='page.js') }}"></script>
+{% endblock %}

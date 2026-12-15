@@ -1,0 +1,26 @@
+:root { --bg:#f5f6f8; --card:#fff; --line:#dde1e7; --text:#1c2430; --dim:#667085; --main:#2457d6; --ok:#17803d; --bad:#c0322b }
+* { box-sizing:border-box }
+body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 "Pretendard","Malgun Gothic",system-ui,sans-serif }
+header { display:flex; gap:20px; align-items:center; padding:10px 20px; background:var(--card); border-bottom:1px solid var(--line) }
+header b { font-size:17px } header a { color:var(--text); text-decoration:none } header a:hover { color:var(--main) }
+header .user { margin-left:auto; color:var(--dim) }
+main { max-width:1500px; margin:0 auto; padding:20px }
+h1 { font-size:21px; margin:0 0 14px } h2 { font-size:16px; margin:22px 0 8px }
+button,select,input { font:inherit; padding:6px 12px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--text) }
+button { cursor:pointer } button:hover:enabled { border-color:var(--main) } button:disabled { opacity:.45; cursor:default }
+button.main { background:var(--main); border-color:var(--main); color:#fff }
+.row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px }
+.dim { color:var(--dim) } .ok { color:var(--ok) } .bad { color:var(--bad) }
+.card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px }
+table { width:100%; border-collapse:collapse; background:var(--card) }
+th,td { text-align:left; padding:7px 10px; border-bottom:1px solid var(--line); font-variant-numeric:tabular-nums }
+th { color:var(--dim); font-weight:600; font-size:13px }
+.editor { display:grid; grid-template-columns:minmax(0,1fr) 300px; gap:14px }
+.editor canvas { width:100%; display:block; background:#222; border-radius:8px; touch-action:none; cursor:crosshair }
+.boxes { max-height:380px; overflow:auto }
+.box { display:flex; gap:8px; align-items:center; padding:5px 6px; border-radius:5px; cursor:pointer }
+.box.on { background:#e8eefc } .box i { width:11px; height:11px; border-radius:3px; flex:none } .box span:last-child { margin-left:auto }
+pre { background:#f0f2f5; padding:10px; border-radius:6px; overflow:auto; font-size:13px; margin:6px 0; white-space:pre-wrap }
+.bar { height:9px; min-width:2px; background:var(--main); border-radius:3px }
+#message { min-height:24px; margin:8px 0 }
+@media (max-width:900px) { .editor { grid-template-columns:1fr } }

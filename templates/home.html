@@ -1,0 +1,6 @@
+{% extends 'base.html' %}{% block main %}
+<h1>사용자 선택</h1>
+<form class="row" method="post" action="/user">
+{% for r in reviewers %}<button name="reviewer_id" value="{{ r.reviewer_id }}">{{ r.name }} <span class="dim">{{ '관리자' if r.role == 'admin' else '검수자' }}</span></button>
+{% else %}<p>등록된 사용자가 없습니다. <code>python manage.py seed</code>를 먼저 실행하세요.</p>{% endfor %}
+</form>{% endblock %}

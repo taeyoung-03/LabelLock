@@ -1,0 +1,6 @@
+{% extends 'base.html' %}{% block main %}
+<h1>릴리스</h1><p class="dim">지금 승인된 라벨을 복사해 고정합니다. 만든 뒤에는 고치거나 지울 수 없습니다.</p>
+<form class="row" method="post"><input name="name" placeholder="릴리스 이름 (예: v1)" maxlength="50" required><button class="main">릴리스 만들기</button></form>
+<table><tr><th>이름</th><th>만든 사람</th><th>시각</th><th>샘플</th><th>라벨</th><th>내보내기 명령</th></tr>
+{% for r in rows %}<tr><td>{{ r.name }}</td><td>{{ r.created_by }}</td><td>{{ r.created_at | kst }}</td><td>{{ '{:,}'.format(r.samples) }}</td><td>{{ '{:,}'.format(r.labels) }}</td><td><code>python manage.py export --release {{ r.name }} --out export/{{ r.name }}</code></td></tr>
+{% else %}<tr><td colspan="6" class="dim">아직 만든 릴리스가 없습니다.</td></tr>{% endfor %}</table>{% endblock %}

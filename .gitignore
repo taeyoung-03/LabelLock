@@ -1,0 +1,19 @@
+# 접속 정보
+.env
+
+# 실행 중 생기는 파일
+.venv/
+__pycache__/
+export/
+data/*
+!data/kitti_index.json.gz
+
+# 예제 이미지는 저장소에 포함
+!data/kitti/
+
+# 문서
+*.pdf
+*.xlsx
+*.pptx
+*.docx
+LabelLock_*.md

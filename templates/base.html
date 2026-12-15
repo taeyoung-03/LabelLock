@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="ko">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LabelLock</title><link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}"></head>
+<body>
+<header><b><a href="/">LabelLock</a></b>
+{% if session.role == 'reviewer' %}<a href="/review">검수</a>{% endif %}
+{% if session.role %}<a href="/samples">샘플 검색</a>{% endif %}
+{% if session.role == 'admin' %}<a href="/stats">통계</a><a href="/releases">릴리스</a>{% endif %}
+<a href="/label">단독 라벨링</a>
+{% if session.name %}<span class="user">{{ session.name }} ({{ '관리자' if session.role == 'admin' else '검수자' }})</span>{% endif %}
+</header>
+<main>{% block main %}{% endblock %}</main>
+</body></html>

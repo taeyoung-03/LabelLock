@@ -1,0 +1,11 @@
+{% extends 'base.html' %}{% block main %}
+<h1>통계</h1>
+<div class="row">{% for s in status %}<div class="card"><span class="dim">{{ {'pending': '대기', 'claimed': '검수 중', 'on_hold': '보류', 'approved': '승인'}[s.status] }}</span><br><b style="font-size:20px">{{ '{:,}'.format(s.n) }}</b></div>{% endfor %}</div>
+<h2>모델·클래스별 수정 비율</h2><p class="dim">승인된 샘플에서 사람이 고치거나 지운 예측 박스의 비율. 높을수록 모델이 약한 클래스다.</p>
+<table><tr><th>모델</th><th>클래스</th><th>예측 박스</th><th>수정 비율</th><th style="width:40%"></th></tr>
+{% for r in modify_rate %}<tr><td>{{ r.name }} {{ r.version }}</td><td>{{ r.class_name }}</td><td>{{ '{:,}'.format(r.boxes) }}</td><td>{{ '%.1f' % (r.modify_rate * 100) }}%</td><td><div class="bar" style="width:{{ r.modify_rate * 100 }}%"></div></td></tr>{% endfor %}</table>
+<h2>검수자별 하루 처리량</h2>
+<form class="row"><input type="date" name="start" value="{{ start }}"> ~ <input type="date" name="end" value="{{ end }}"><button>조회</button></form>
+<table><tr><th>날짜</th><th>검수자</th><th>승인</th><th>보류</th></tr>
+{% for r in throughput %}<tr><td>{{ r.day }}</td><td>{{ r.name }}</td><td>{{ r.approved }}</td><td>{{ r.held }}</td></tr>{% else %}<tr><td colspan="4" class="dim">이 기간의 검수 이력이 없습니다.</td></tr>{% endfor %}</table>
+{% endblock %}

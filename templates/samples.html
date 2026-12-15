@@ -1,0 +1,20 @@
+{% extends 'base.html' %}{% block main %}
+{% set a = request.args %}{% set states = {'pending': '대기', 'claimed': '검수 중', 'on_hold': '보류', 'approved': '승인'} %}
+<h1>샘플 검색</h1>
+<form class="row">
+  <select name="status"><option value="">모든 상태</option>{% for k, v in states.items() %}<option value="{{ k }}" {{ 'selected' if a.status == k }}>{{ v }}</option>{% endfor %}</select>
+  <select name="detector"><option value="">모든 모델</option>{% for d in detectors %}<option value="{{ d.detector_id }}" {{ 'selected' if a.detector == d.detector_id | string }}>{{ d.name }} {{ d.version }}</option>{% endfor %}</select>
+  <select name="cls"><option value="">모든 클래스</option>{% for c in classes %}<option value="{{ c.class_id }}" {{ 'selected' if a.cls == c.class_id | string }}>{{ c.name }}</option>{% endfor %}</select>
+  <input type="date" name="start" value="{{ start }}"> ~ <input type="date" name="end" value="{{ end }}"><button class="main">검색</button>
+</form>
+<form method="post" action="/samples/reopen">
+<table><tr>{% if session.role == 'admin' %}<th></th>{% endif %}<th>번호</th><th>이미지</th><th>모델</th><th>상태</th><th>신뢰도 최솟값</th><th>라벨 수</th></tr>
+{% for r in rows %}<tr>{% if session.role == 'admin' %}<td>{% if r.status == 'on_hold' %}<input type="checkbox" name="id" value="{{ r.sample_id }}" checked>{% endif %}</td>{% endif %}
+<td><a href="/samples/{{ r.sample_id }}">#{{ r.sample_id }}</a></td><td>{{ r.file_path }}</td><td>{{ r.detector }}</td><td>{{ states[r.status] }}</td><td>{{ '%.3f' % r.review_priority }}</td><td>{{ r.label_cnt }}</td></tr>
+{% else %}<tr><td colspan="7" class="dim">조건에 맞는 샘플이 없습니다.</td></tr>{% endfor %}</table>
+<div class="row" style="margin-top:12px">
+{% if session.role == 'admin' and rows | selectattr('status', 'equalto', 'on_hold') | list %}<button class="main">선택한 보류 샘플 다시 검수하기</button>{% endif %}
+{% set keep = a.to_dict() %}{% set _ = keep.pop('page', none) %}
+{% if page > 1 %}<a href="{{ url_for('samples', page=page - 1, **keep) }}">이전</a>{% endif %}<span class="dim">{{ page }}쪽</span>
+{% if rows | length == 20 %}<a href="{{ url_for('samples', page=page + 1, **keep) }}">다음</a>{% endif %}</div>
+</form>{% endblock %}
