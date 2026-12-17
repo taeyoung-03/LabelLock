@@ -3,11 +3,14 @@
 본 저장소는 비전 모델이 예측한 2D 박스를 사람이 검수하고, 승인된 라벨만 묶어 변경되지 않는 학습 데이터셋(릴리스)으로 내보내는 코드입니다.  
 웹 화면에서 박스를 고치고, 라벨·검수 이력·릴리스는 PostgreSQL에 저장합니다. 예제 데이터로는 KITTI Object Detection의 이미지와 2D 라벨을 사용합니다.
 
-여러 사람이 함께 라벨을 고칠 때 생기는 세 가지 문제를 데이터베이스에서 막습니다.
+여러 사람이 함께 라벨을 고칠 때 생기는 문제를 트랜잭션과 제약조건으로 막습니다.
 
-1. **중복 작업**: 샘플 하나는 한 검수자만 점유합니다. 동시에 요청해도 `FOR UPDATE SKIP LOCKED`로 서로 다른 샘플을 받습니다.
-2. **늦은 저장**: 점유가 만료되어 다른 사람에게 넘어간 샘플은 `version` 비교로 저장을 거부합니다.
-3. **학습 데이터 변경**: 릴리스는 만든 시점의 라벨을 복사해 고정하며, 트리거로 수정과 삭제를 막습니다.
+1. **동시 요청**: 샘플(사진) 하나는 한 검수자만 점유합니다. 동시에 요청해도 `FOR UPDATE SKIP LOCKED`로 잠긴 샘플을 건너뛰어 서로 다른 샘플을 받습니다.
+2. **늦은 저장**: 점유 시간(30분)이 지나 다른 사람에게 넘어간 샘플은 `version` 비교로 저장을 거부합니다.
+3. **잘못된 값**: 박스가 이미지 범위를 벗어나면 `CHECK` 제약조건이 막고, 함께 저장하던 다른 변경도 모두 롤백합니다.
+4. **실행 중 강제 종료**: 릴리스를 만들다가 프로그램이 꺼지면 전체가 롤백되어 일부만 남지 않습니다.
+
+릴리스는 만든 시점의 라벨을 복사해 고정하며, 이후의 수정과 삭제는 트리거로 막습니다.
 
 데이터는 `예측 불러오기 → 샘플 배정 → 검수·저장 → 릴리스 생성 → YOLO 형식 내보내기` 순서로 흐릅니다.
 
@@ -46,15 +49,19 @@ LabelLock/
 
 ## Installation
 
-개발·검증 환경은 Windows 11, Python 3.12, PostgreSQL 16입니다.
+Windows 11과 Ubuntu 22.04(WSL)에서 Python 3.12, PostgreSQL 16으로 실행을 확인했습니다.
 
 ```bash
 git clone https://github.com/taeyoung-03/LabelLock.git
 cd LabelLock
-pip install -r requirements.txt
+conda create -n DB python=3.12 -y
+conda activate DB
+pip install -r requirements.txt pgserver
 ```
 
-`.env.example`을 `.env`로 복사하고 `DATABASE_URL`을 정합니다.
+`pgserver`는 PostgreSQL을 따로 설치하지 않고 내 PC에서 실행할 때 필요합니다. 이미 있는 PostgreSQL을 쓴다면 빼도 됩니다.
+
+`.env.example`을 `.env`로 복사합니다. 그대로 두면 내 PC에서 실행되고, 다른 데이터베이스를 쓰려면 `DATABASE_URL`을 바꿉니다.
 
 ```bash
 cp .env.example .env
@@ -62,8 +69,17 @@ cp .env.example .env
 
 | 실행 방법 | `DATABASE_URL` |
 |---|---|
-| PostgreSQL을 따로 설치하지 않고 내 PC에서 실행 (기본값) | `local`. `pip install pgserver`가 추가로 필요하며, 데이터는 `~/.labellock_pg`에 저장됩니다. |
+| PostgreSQL을 따로 설치하지 않고 내 PC에서 실행 (기본값) | `local`. 데이터는 `~/.labellock_pg`에 저장됩니다. `pgserver`는 Windows, macOS, x86 리눅스의 Python 3.9~3.12에서만 설치됩니다. |
 | 이미 있는 PostgreSQL 사용 | `postgresql://사용자:비밀번호@호스트:5432/데이터베이스` |
+
+`pgserver`를 설치할 수 없는 환경(Jetson 같은 ARM 리눅스 등)에서는 위 설치 명령에서 `pgserver`를 빼고 PostgreSQL을 직접 설치합니다. Ubuntu에서는 다음과 같습니다.
+
+```bash
+sudo apt install -y postgresql
+sudo -u postgres createuser "$USER"
+sudo -u postgres createdb -O "$USER" labellock
+echo 'DATABASE_URL=postgresql:///labellock?host=/var/run/postgresql' > .env
+```
 
 테이블은 전용 스키마 `labellock` 안에 만들므로 같은 데이터베이스의 다른 테이블과 섞이지 않습니다.
 
@@ -79,7 +95,7 @@ python manage.py seed
 # 3. 웹 서버 실행 후 http://127.0.0.1:60000 접속
 python app.py
 
-# 4. 예측 폴더 추가로 불러오기
+# 4. 새 터미널에서 예측 폴더 추가로 불러오기
 python manage.py import --detector "yolo-det v8n-1" --dir data/preds/batch02
 
 # 5. 승인된 라벨로 릴리스를 만들고 내보내기
@@ -91,6 +107,37 @@ python demo.py all
 ```
 
 처음부터 다시 하려면 `python manage.py init --reset`을 실행합니다. `labellock` 스키마의 데이터가 모두 지워집니다.
+
+## Database Design
+
+테이블 10개를 3NF 기준으로 설계했습니다. 전체 정의는 `sql/schema.sql`에 있습니다.
+
+| 테이블 | 저장하는 내용 |
+|---|---|
+| `detector` | 예측을 만든 모델의 이름과 버전 |
+| `object_class` | 물체 종류 (Car, Pedestrian, Cyclist) |
+| `reviewer` | 관리자와 검수자 |
+| `sample` | 이미지 한 장의 경로, 크기, 검수 상태, `version` |
+| `prediction` | 모델이 예측한 박스 원본 |
+| `label` | 사람이 검수하는 박스 |
+| `assignment` | 샘플을 점유한 검수자와 기한 |
+| `review_log` | 수정 전후 값을 포함한 검수 이력 |
+| `release` | 릴리스 이름과 만든 사람 |
+| `release_label` | 릴리스를 만든 시점의 라벨 값 |
+
+- **예측과 라벨 분리**: 모델의 예측 원본은 `prediction`에 그대로 두고, 사람이 고친 값은 `label`에 저장해 모델이 틀린 부분을 비교할 수 있습니다.
+- **NULL**: 사람이 새로 그린 박스는 예측 원본이 없으므로 `label.pred_id`가 NULL입니다. 승인·보류처럼 샘플 전체에 대한 이력은 `review_log.label_id`가 NULL입니다.
+- **의도적인 중복 저장**: `sample.review_priority`는 배정 순서를 인덱스로 바로 찾기 위해, `release_label`의 좌표는 릴리스 시점의 값을 보존하기 위해 따로 저장합니다.
+- **SQL 인젝션 방지**: 사용자가 입력한 값은 SQL 문자열에 붙이지 않고 매개변수로 전달합니다.
+
+| 작업 | 격리 수준 | 동시성 처리 |
+|---|---|---|
+| 샘플 배정 | READ COMMITTED | `FOR UPDATE SKIP LOCKED`, 샘플마다 유효한 점유를 하나로 제한하는 부분 UNIQUE 인덱스 |
+| 검수 저장 | READ COMMITTED | 점유 확인과 `version` 비교. 라벨, 이력, 상태를 한 트랜잭션으로 저장 |
+| 보류 샘플 일괄 재검수 | READ COMMITTED | ID 순서로 잠가 교착을 예방하고, 교착이 나면 최대 3회 재시도 |
+| 릴리스 생성 | REPEATABLE READ | 생성 도중 다른 샘플이 승인되어도 시작 시점의 승인 목록만 복사 |
+
+대기 샘플에는 부분 인덱스(`idx_sample_queue`)를 두어 배정할 샘플을 전체 탐색과 정렬 없이 찾습니다. 샘플 약 2,000건에서 배정 질의는 약 0.6~0.7ms에서 0.02~0.03ms로 줄었습니다. 검색 질의는 조건에 맞는 샘플의 라벨 수를 모두 세므로 차이가 작습니다. 실행 계획은 `python demo.py index`로 확인할 수 있습니다.
 
 ## Folder Description
 
