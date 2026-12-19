@@ -58,8 +58,13 @@
 이 작업을 여러 사람이 나눠 맡으면 같은 사진을 두 사람이 고치거나, 늦게 저장한 수정이 다른 사람의 수정을 덮어쓰거나, 어떤 라벨이 어떤 학습 데이터 버전에 들어갔는지 알 수 없게 되는 문제가 생긴다.
 LabelLock은 모델의 예측, 사람이 고친 라벨, 검수 이력, 학습 데이터 버전(릴리스)을 PostgreSQL에 저장하고, 이 문제들을 트랜잭션과 제약조건으로 막는 웹 프로그램이다.
 
-\subsection{왜 LabelLock을 써야 하는가}
-CVAT이나 Label Studio처럼 기능이 많은 범용 라벨링 도구가 이미 있다.
+\subsection{기존 도구 대신 LabelLock을 쓰는 이유 (발표 피드백 반영)}
+\noindent{\setlength{\fboxsep}{7pt}\fbox{\parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule}{\small
+\textbf{발표 피드백}: ``비슷한 프로그램이 이미 많은데, 기존 프로그램 대신 이 프로그램을 써야 하는 이유는 무엇인가?''\\
+이 절은 이 질문에 대한 답으로 발표 이후 추가했다.}}}
+
+\medskip
+\noindent CVAT이나 Label Studio처럼 기능이 많은 범용 라벨링 도구가 이미 있다.
 LabelLock은 그런 도구를 대신하는 편집기가 아니라, \textbf{모델이 예측한 박스를 여러 사람이 검수해 학습 데이터 버전으로 만드는 과정}에 맞춘 프로그램이다.
 이 과정에서 LabelLock이 기본으로 보장하는 것은 다음과 같다.
 
