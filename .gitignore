@@ -17,3 +17,23 @@ data/*
 *.pptx
 *.docx
 LabelLock_*.md
+
+# 제출 문서와 발표자료는 저장소에 포함
+!docs/*
+!slides/*
+docs/~$*
+slides/~$*
+
+# LaTeX 컴파일 부산물
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz
+*.xdv
+
+# 시연용 예측 폴더만 포함 (batch01은 seed가 생성)
+!data/preds/
+data/preds/*
+!data/preds/batch02/
+!data/preds/bad/

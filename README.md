@@ -14,6 +14,25 @@
 
 데이터는 `예측 불러오기 → 샘플 배정 → 검수·저장 → 릴리스 생성 → YOLO 형식 내보내기` 순서로 흐릅니다.
 
+| 항목 | 링크 |
+|---|---|
+| 시연 동영상 (실습 서버 DB) | https://youtu.be/230uYP9dLuQ |
+| 시연 동영상 (내 PC의 DB, 전체 기능) | https://youtu.be/jvtpZ2d6j4w |
+| 최종 보고서 | [docs/LabelLock_report.pdf](docs/LabelLock_report.pdf) |
+| 발표자료 | [slides/LabelLock_slides.pdf](slides/LabelLock_slides.pdf) |
+
+## Why LabelLock
+
+CVAT, Label Studio 같은 범용 라벨링 도구가 이미 있습니다. LabelLock은 그 편집기를 대신하려는 것이 아니라, **모델이 예측한 박스를 여러 사람이 검수해 학습 데이터 버전으로 만드는 과정**에 맞춘 프로그램입니다.
+
+- **데이터 규칙을 데이터베이스가 지킵니다.** 중복 배정, 늦은 저장, 부분 저장, 만든 버전의 변경을 화면 코드가 아니라 트랜잭션, 제약조건, 트리거로 막아서, SQL이나 다른 스크립트로 데이터를 다뤄도 규칙이 유지됩니다.
+- **모델의 약점을 바로 보여 줍니다.** 예측 원본과 사람이 고친 결과를 따로 저장해, 모델·물체 종류별로 사람이 얼마나 고쳤는지 SQL 한 번으로 계산합니다.
+- **사람의 시간을 틀린 곳에 먼저 씁니다.** 모델이 자신 없어 한(신뢰도가 낮은) 사진부터 배정합니다.
+- **학습 데이터를 버전으로 남깁니다.** 승인된 라벨만 담은 수정 불가능한 버전을 만들어 같은 실험을 다시 할 수 있습니다.
+- **가볍습니다.** PostgreSQL과 Python 웹 서버 하나로 동작하고, 작업자는 브라우저만 있으면 됩니다.
+
+마스크나 키포인트 같은 다양한 라벨 형식, 로그인과 세밀한 권한 관리가 필요하면 기존 도구가 더 알맞습니다. LabelLock의 대상은 모델 예측을 박스 단위로 검수하고 학습 데이터 버전을 관리하려는 연구실이나 소규모 팀입니다.
+
 ## Repository Structure
 
 ```text
@@ -27,7 +46,8 @@ LabelLock/
 │   ├── review.py
 │   └── seed.py
 ├── sql/
-│   └── schema.sql
+│   ├── schema.sql             # 테이블, 제약조건, 트리거, 인덱스
+│   └── seed.sql               # 초기 데이터 (가상 데이터)
 ├── static/
 │   ├── editor.js
 │   ├── page.js
@@ -38,7 +58,9 @@ LabelLock/
 │   │   ├── 000025.jpg
 │   │   └── ...
 │   ├── kitti_index.json.gz    # 이미지 크기, 원본 위치, 2D 정답 박스
-│   └── preds/                 # 가상 예측 (seed가 생성, git 제외)
+│   └── preds/                 # 시연용 예측 폴더 batch02, bad (batch01은 seed가 생성, git 제외)
+├── docs/                      # 설계 문서, 최종 보고서
+├── slides/                    # 발표자료
 ├── export/                    # 내보낸 릴리스 (git 제외)
 ├── app.py
 ├── demo.py
@@ -49,7 +71,12 @@ LabelLock/
 
 ## Installation
 
-Windows 11과 Ubuntu 22.04(WSL)에서 Python 3.12, PostgreSQL 16으로 실행을 확인했습니다.
+| 항목 | 내용 |
+|---|---|
+| DBMS | PostgreSQL 16 (실습 서버 16.14, 내 PC 16.2) |
+| 언어 | Python 3.12, JavaScript(브라우저) |
+| 라이브러리 | Flask 3.1, psycopg 3.3, Pillow (`requirements.txt`) |
+| 확인한 환경 | Windows 11, Ubuntu 22.04 (WSL) |
 
 ```bash
 git clone https://github.com/taeyoung-03/LabelLock.git
@@ -85,28 +112,53 @@ echo 'DATABASE_URL=postgresql:///labellock?host=/var/run/postgresql' > .env
 
 ## Quick Start
 
+### PostgreSQL이 있을 때 (실습 서버 등)
+
+`psql`로 SQL 파일을 그대로 실행합니다. 주소의 `사용자`, `비밀번호`, `호스트`, `포트`, `데이터베이스`를 자신의 값으로 바꿉니다.
+
 ```bash
-# 1. 스키마 생성
-python manage.py init
+# 1. 스키마 생성 (테이블 10개, 제약조건, 트리거, 인덱스)
+psql "postgresql://사용자:비밀번호@호스트:포트/데이터베이스" -f sql/schema.sql
 
-# 2. 예제 데이터 입력 (샘플 2,000건, 예측 박스 8,886건, 검수 이력 500건)
-python manage.py seed
+# 2. 초기 데이터 입력 (사진 2,000장, 예측 박스 8,886개, 검수 이력 500건의 가상 데이터)
+psql "postgresql://사용자:비밀번호@호스트:포트/데이터베이스" -f sql/seed.sql
 
-# 3. 웹 서버 실행 후 http://127.0.0.1:60000 접속
+# 3. 접속 정보 설정: .env의 DATABASE_URL을 위와 같은 주소로 바꿉니다.
+cp .env.example .env
+
+# 4. 프로그램 실행 후 http://127.0.0.1:60000 접속
 python app.py
+```
 
-# 4. 새 터미널에서 예측 폴더 추가로 불러오기
-python manage.py import --detector "yolo-det v8n-1" --dir data/preds/batch02
+### PostgreSQL 없이 내 PC에서
 
-# 5. 승인된 라벨로 릴리스를 만들고 내보내기
-python manage.py release --name v1
-python manage.py export --release v1 --out export/v1
+`.env`를 그대로 두면(`DATABASE_URL=local`) `pgserver`가 내 PC에서 PostgreSQL을 실행합니다. `psql` 없이 같은 스키마와 같은 초기 데이터를 만듭니다.
 
-# 6. (선택) 동시 요청, 롤백, 교착, 인덱스 동작 확인
-python demo.py all
+```bash
+cp .env.example .env          # 접속 정보 (기본값 local)
+python manage.py init         # 스키마 생성 (sql/schema.sql 실행)
+python manage.py seed         # 초기 데이터 입력 (sql/seed.sql과 같은 데이터)
+python app.py                 # 프로그램 실행 후 http://127.0.0.1:60000 접속
 ```
 
 처음부터 다시 하려면 `python manage.py init --reset`을 실행합니다. `labellock` 스키마의 데이터가 모두 지워집니다.
+
+## Demo Scenarios
+
+시연에서 보여 준 네 가지 상황을 다시 실행하는 방법입니다. 화면 시연은 브라우저 두 개(일반 창, 시크릿 창)를 띄우고, 명령은 `app.py`를 켠 터미널과 다른 터미널에서 실행합니다.
+
+| 상황 | 화면에서 | 명령으로 |
+|---|---|---|
+| 정상 실행과 결과 검증 | 검수자로 [다음 샘플] → 박스 수정·추가·삭제 → [승인]. 관리자로 [릴리스]에서 `v1` 생성 | `python manage.py import --detector "yolo-det v8n-1" --dir data/preds/batch02`<br>`python manage.py release --name v1`<br>`python manage.py export --release v1 --out export/v1` |
+| 동시 트랜잭션 | 두 브라우저에서 검수자A, 검수자B로 거의 동시에 [다음 샘플] → 서로 다른 사진 | `python demo.py claim` (동시 요청 20회), `python demo.py late` (늦은 저장 거부), `python demo.py deadlock` |
+| 잘못된 입력 | 주소창에 `localhost:60000/samples?status=' OR 1=1 --` → 결과 없음 | `python manage.py import --detector "yolo-det v8n-1" --dir data/preds/bad` (거부, 건수 그대로)<br>`python demo.py bad-save` (범위 밖 좌표 → 전체 롤백) |
+| 실행 중 중단과 롤백 | | `python manage.py release --name v2 --pause-before-commit` → "COMMIT 전 대기 중"에서 Ctrl+C → v2가 0건 |
+
+전체를 한 번에 확인하려면 다음을 실행합니다. 항목마다 통과 여부를 출력하고, 사용한 샘플은 원래 상태로 되돌립니다.
+
+```bash
+python demo.py all
+```
 
 ## Database Design
 
@@ -158,7 +210,10 @@ python demo.py all
 ### sql
 
 - `schema.sql`  
-  테이블 10개와 제약조건, 릴리스 변경을 막는 트리거, 인덱스를 만드는 파일입니다. `manage.py init`이 실행합니다.
+  테이블 10개와 제약조건, 릴리스 변경을 막는 트리거, 인덱스를 만드는 파일입니다. 빈 DB에서 그대로 실행할 수 있고, `manage.py init`도 이 파일을 실행합니다.
+
+- `seed.sql`  
+  `manage.py seed`가 넣는 초기 데이터를 SQL로 옮긴 파일입니다. 모두 가상 데이터이며, `schema.sql` 다음에 실행합니다.
 
 ### static, templates
 
@@ -176,7 +231,23 @@ python demo.py all
   KITTI 학습 이미지 2,600장의 크기, 원본 zip 안에서의 위치, 2D 정답 박스(Car, Pedestrian, Cyclist)를 저장한 파일입니다. 12GB인 원본 zip을 모두 받지 않고 필요한 이미지만 받는 데 사용합니다.
 
 - `preds/`  
-  `manage.py seed`가 만드는 예측 폴더입니다. 저장소에는 올리지 않습니다. `batch01`은 자동으로 불러오고, `batch02`는 직접 불러와 볼 정상 예제, `bad`는 신뢰도 1.5가 섞인 오류 예제입니다.
+  YOLO 형식의 예측 폴더입니다. `batch02`는 직접 불러와 볼 정상 예제, `bad`는 신뢰도 1.5가 섞인 오류 예제로 저장소에 포함되어 있습니다. 초기 데이터에 해당하는 `batch01`은 `manage.py seed`가 만들며 저장소에는 올리지 않습니다.
+
+### docs
+
+| 파일 | 내용 |
+|---|---|
+| `LabelLock_user-scenario.md` | 사용자 시나리오, 시스템 구조, 트랜잭션과 인덱스, UML 다이어그램 |
+| `LabelLock_erd.pdf` | ERD |
+| `LabelLock_spec.xlsx` | 요구사항, 기능, 함수, 질의, 테스트 명세와 결과 |
+| `LabelLock_report.tex`, `LabelLock_report.pdf` | 최종 보고서. XeLaTeX로 컴파일하며, 그림(`LabelLock_erd.pdf`, `demo_*.png`)은 같은 폴더에 있습니다. |
+
+### slides
+
+| 파일 | 내용 |
+|---|---|
+| `LabelLock_slides.pdf` | 발표자료 |
+| `LabelLock_slides.pptx` | 발표자료 원본 |
 
 ## Python Scripts
 

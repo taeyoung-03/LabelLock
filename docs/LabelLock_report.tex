@@ -1,0 +1,641 @@
+% !TEX program = xelatex
+% =====================================================================
+%  데이터베이스체제 텀프로젝트 최종 보고서 - LabelLock
+%  XeLaTeX로 컴파일한다. 그림 파일은 모두 이 파일과 같은 docs/ 폴더에 있다.
+%  다이어그램은 TikZ로 이 파일 안에 그렸다.
+% =====================================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{iftex}
+\ifXeTeX\else
+  \errmessage{Compile this file with XeLaTeX. On Overleaf, set the compiler of the project to XeLaTeX}
+  \csname @@end\endcsname
+\fi
+
+\usepackage[hangul]{kotex}
+\IfFontExistsTF{Noto Serif CJK KR}{%
+  \setmainhangulfont{Noto Serif CJK KR}
+  \setsanshangulfont{Noto Sans CJK KR}
+  \setmonohangulfont{Noto Sans CJK KR}
+}{}
+
+\usepackage[margin=25mm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{fvextra}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,calc}
+\usepackage[hidelinks]{hyperref}
+
+\fvset{frame=single, framesep=2mm, fontsize=\small, breaklines=true}
+\setcounter{tocdepth}{1}
+\renewcommand{\arraystretch}{1.15}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{\texttt{#1}}
+
+% 링크
+\newcommand{\repourl}{https://github.com/taeyoung-03/LabelLock}
+\newcommand{\videoserver}{https://youtu.be/230uYP9dLuQ}
+\newcommand{\videolocal}{https://youtu.be/jvtpZ2d6j4w}
+
+\title{데이터베이스체제 텀프로젝트 최종 보고서\\[6pt]\large LabelLock: 비전 모델 예측 결과 검수 및 데이터셋 릴리스 관리 시스템}
+\author{LabelLock \quad 이태영 (2022112051)}
+\date{2026년 12월}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\clearpage
+
+% =====================================================================
+\section{개요}
+
+\subsection{주제와 목적}
+비전 모델을 개선하려면 모델이 예측한 결과를 사람이 확인하고 고쳐서 다시 학습 데이터로 써야 한다.
+이 작업을 여러 사람이 나눠 맡으면 같은 사진을 두 사람이 고치거나, 늦게 저장한 수정이 다른 사람의 수정을 덮어쓰거나, 어떤 라벨이 어떤 학습 데이터 버전에 들어갔는지 알 수 없게 되는 문제가 생긴다.
+LabelLock은 모델의 예측, 사람이 고친 라벨, 검수 이력, 학습 데이터 버전(릴리스)을 PostgreSQL에 저장하고, 이 문제들을 트랜잭션과 제약조건으로 막는 웹 프로그램이다.
+
+\subsection{왜 LabelLock을 써야 하는가}
+CVAT이나 Label Studio처럼 기능이 많은 범용 라벨링 도구가 이미 있다.
+LabelLock은 그런 도구를 대신하는 편집기가 아니라, \textbf{모델이 예측한 박스를 여러 사람이 검수해 학습 데이터 버전으로 만드는 과정}에 맞춘 프로그램이다.
+이 과정에서 LabelLock이 기본으로 보장하는 것은 다음과 같다.
+
+\begin{enumerate}
+  \item \textbf{데이터 규칙을 데이터베이스가 지킨다.} 한 사진은 한 사람만 맡고, 늦은 저장은 거부되고, 저장은 전부 되거나 전혀 안 되며, 만든 버전은 바뀌지 않는다. 이 규칙을 화면 코드가 아니라 트랜잭션, 제약조건, 트리거로 구현해서, SQL이나 다른 스크립트로 데이터를 다뤄도 규칙이 유지된다.
+  \item \textbf{모델의 약점을 바로 보여 준다.} 모델의 예측 원본과 사람이 고친 결과를 따로 저장하므로, 모델·물체 종류별로 사람이 얼마나 고쳤는지를 SQL 한 번으로 계산한다. 시연 데이터에서는 Cyclist의 76\%, Car의 30\%를 고쳐, 어떤 물체를 더 학습시켜야 하는지 알 수 있었다.
+  \item \textbf{사람의 시간을 틀린 곳에 먼저 쓴다.} 모델이 자신 없어 한(신뢰도가 낮은) 사진부터 배정한다.
+  \item \textbf{학습 데이터를 버전으로 남긴다.} 승인된 라벨만 담아 수정할 수 없는 버전(v1, v2, ...)을 만들고 YOLO 학습 형식으로 내보낸다. 같은 버전으로 언제든 같은 실험을 다시 할 수 있다.
+  \item \textbf{가볍다.} PostgreSQL과 Python 웹 서버 하나로 동작하고, 작업자는 브라우저만 있으면 된다. 데이터는 일반 테이블에 있어 SQL로 바로 조회하고 분석할 수 있다.
+\end{enumerate}
+
+반대로 마스크나 키포인트 같은 다양한 라벨 형식, 로그인과 세밀한 권한 관리, 대규모 운영이 필요하면 기존 도구가 더 알맞다.
+LabelLock의 대상은 \textbf{모델 예측을 박스 단위로 검수하고, 학습 데이터 버전을 관리하려는 연구실이나 소규모 팀}이다.
+
+\subsection{주요 기능}
+\begin{itemize}
+  \item 예측 결과 불러오기: YOLO 형식 예측 폴더를 한 트랜잭션으로 불러온다. 한 줄이라도 잘못되면 전체를 취소한다.
+  \item 사진 배정: 신뢰도가 낮은 사진부터, 동시에 요청해도 서로 다른 사진을 배정한다. 30분이 지나면 회수한다.
+  \item 검수와 저장: 웹 화면에서 박스를 고치고 추가·삭제한 뒤 승인 또는 보류한다. 늦은 저장은 거부한다.
+  \item 보류 사진 일괄 재검수: 관리자가 보류된 사진을 한꺼번에 대기 상태로 되돌린다.
+  \item 릴리스: 승인된 라벨로 변경할 수 없는 버전을 만들고 학습용 파일로 내보낸다.
+  \item 검색과 통계: 상태·모델·물체 종류·기간으로 검색하고, 수정 비율과 검수자별 처리량을 집계한다.
+\end{itemize}
+
+\subsection{실행 환경}
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+항목 & 내용 \\
+\midrule
+DBMS & PostgreSQL 16 (실습 서버 16.14, 내 PC 16.2) \\
+언어와 버전 & Python 3.12, JavaScript(브라우저) \\
+프레임워크와 라이브러리 & Flask 3.1, psycopg 3.3, Pillow, pgserver 0.1 \\
+실행 위치 & 실습 서버 DB, 본인 PC (Windows 11, Ubuntu 22.04 WSL) \\
+시연 데이터 & 공개 데이터셋 KITTI의 이미지, 정답을 변형한 가상 예측 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+% =====================================================================
+\section{요구사항과 사용자 시나리오}
+
+\subsection{요구사항}
+사용자는 관리자와 검수자 두 역할이다. 관리자는 모델 등록, 예측 불러오기, 릴리스, 통계를 맡고, 검수자는 사진을 배정받아 라벨을 고친다.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{l L l}
+\toprule
+ID & 요구사항 & 관련 기능 \\
+\midrule
+REQ-01 & 모델(이름, 버전)과 물체 종류를 등록한다. 같은 모델과 같은 이름의 종류는 중복 등록할 수 없다. & FEAT-01 \\
+REQ-02 & YOLO 형식 예측 폴더를 불러와 사진, 예측, 검수용 라벨을 만든다. 하나라도 잘못되면 전체를 롤백한다. & FEAT-02 \\
+REQ-03 & 신뢰도가 가장 낮은 대기 사진을 배정한다. 한 사진은 한 검수자만 점유하고, 동시 요청은 서로 다른 사진을 받는다. & FEAT-03 \\
+REQ-04 & 점유 기한(30분)이 지난 사진은 회수해 다른 검수자에게 배정할 수 있게 한다. & FEAT-03 \\
+REQ-05 & 라벨 변경, 검수 이력, 사진 상태 변경을 하나의 트랜잭션으로 저장한다. & FEAT-04 \\
+REQ-06 & 점유가 만료되었거나 다른 검수자가 이어받은 사진의 저장은 version 비교로 거부한다. & FEAT-04 \\
+REQ-07 & 관리자는 보류된 사진을 한 번에 대기로 되돌린다. ID 순서로 잠그고 교착 시 재시도한다. & FEAT-05 \\
+REQ-08 & 승인된 라벨만 담은 릴리스를 만든다. 만든 릴리스는 수정·삭제할 수 없다. & FEAT-06 \\
+REQ-09 & 릴리스를 YOLO 학습 형식(images/, labels/, data.yaml)으로 내보낸다. & FEAT-06 \\
+REQ-10 & 복합 조건 검색(정렬, 페이지)과 모델·종류별 수정 비율, 검수자별 처리량을 제공한다. & FEAT-07 \\
+REQ-11 & 좌표와 신뢰도의 범위, 존재하는 종류·모델만 허용한다. DB 제약조건으로 보장한다. & FEAT-02, 04 \\
+REQ-12 & 모든 질의는 매개변수 바인딩으로 실행하고, 주요 질의는 인덱스와 EXPLAIN으로 확인한다. & FEAT-07 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{사용자 시나리오}
+
+\paragraph{시나리오 1: 예측 결과를 검수해 릴리스로 내보내기 (정상)}
+관리자가 모델을 등록하고 예측 폴더를 불러오면, 사진마다 \code{sample}, 예측 박스는 \code{prediction}, 같은 값의 검수용 박스는 \code{label}에 저장된다.
+검수자 A가 [다음 샘플]을 누르면 신뢰도가 가장 낮은 대기 사진이 잠긴 채 배정되고, 30분 기한의 점유 기록이 \code{assignment}에 남는다.
+A가 박스 하나의 크기를 고치고, 놓친 차를 추가하고, 잘못 찾은 박스를 지운 뒤 승인하면 라벨 변경, 이력, 상태 변경이 한 트랜잭션으로 저장된다.
+충분히 승인되면 관리자가 릴리스 v1을 만들고, 승인된 라벨이 \code{release\_label}로 복사된 뒤 학습용 파일로 내보내진다.
+
+\paragraph{시나리오 2 (예외 상황): 동시 배정과 점유 만료 후 늦은 저장}
+A와 B가 동시에 배정을 요청하면, A가 잠근 사진을 B는 건너뛰고 다른 사진을 받는다.
+A가 사진을 연 채 30분이 지나면 회수되어 B에게 배정되고, 이때마다 사진의 version이 오른다.
+A가 예전 화면에서 저장하면 점유가 유효하지 않고 version도 달라 트랜잭션 전체가 롤백되며, B의 작업은 그대로 남는다.
+
+\paragraph{시나리오 3 (예외 상황): 잘못된 좌표 저장과 릴리스 생성 중 중단}
+박스 3개를 저장하는데 하나의 좌표가 사진 범위를 벗어나면 CHECK 제약조건에 걸려 나머지 두 박스와 상태 변경까지 모두 취소된다.
+릴리스를 만들다 COMMIT 직전에 프로그램이 강제 종료되면 데이터베이스가 열린 트랜잭션을 롤백해 릴리스 행이 하나도 남지 않는다.
+
+\subsection{UML 다이어그램}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  uc/.style={ellipse,draw,minimum width=3.6cm,minimum height=0.75cm,font=\small,align=center},
+  actor/.style={rectangle,draw,rounded corners,fill=gray!12,minimum width=2.1cm,minimum height=0.8cm,font=\small},
+  link/.style={-, thick}]
+  \node[draw,rounded corners,minimum width=8.2cm,minimum height=10.2cm,label={[font=\small\bfseries]above:LabelLock}] (sys) at (0,0) {};
+  \node[uc] (u1) at (0,4.4) {모델·종류 등록};
+  \node[uc] (u2) at (0,3.5) {예측 결과 불러오기};
+  \node[uc] (u3) at (0,2.6) {보류 사진 일괄 재검수};
+  \node[uc] (u4) at (0,1.7) {릴리스 생성};
+  \node[uc] (u5) at (0,0.8) {릴리스 내보내기};
+  \node[uc] (u6) at (0,-0.1) {통계 조회};
+  \node[uc] (u7) at (0,-1.0) {사진 검색};
+  \node[uc] (u8) at (0,-1.9) {사진 배정 요청};
+  \node[uc] (u9) at (0,-2.8) {라벨 수정·추가·삭제};
+  \node[uc] (u10) at (0,-3.7) {승인·보류 저장};
+  \node[uc] (u11) at (0,-4.6) {만료 점유 회수};
+  \node[actor] (adm) at (-6,1.7) {관리자};
+  \node[actor] (rev) at (6,-2.4) {검수자};
+  \node[actor] (tim) at (-6,-4.6) {만료 처리 작업};
+  \foreach \u in {u1,u2,u3,u4,u5,u6,u7} \draw[link] (adm) -- (\u);
+  \foreach \u in {u7,u8,u9,u10} \draw[link] (rev) -- (\u);
+  \draw[link] (tim) -- (u11);
+  \draw[-{Stealth},dashed] (u10.east) to[bend right=40] node[right,font=\scriptsize]{include} (u9.east);
+  \draw[-{Stealth},dashed] (u5.east) to[bend right=40] node[right,font=\scriptsize]{include} (u4.east);
+\end{tikzpicture}
+\caption{유스케이스 다이어그램}
+\label{fig:usecase}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\small,
+  head/.style={draw,fill=gray!12,minimum width=1.9cm,minimum height=0.7cm},
+  msg/.style={-{Stealth}},
+  ret/.style={-{Stealth},dashed}]
+  \def\xa{0} \def\xb{2.1} \def\xs{4.6} \def\xd{13.9}
+  \node[head] at (\xa,0) {검수자 A};
+  \node[head] at (\xb,0) {검수자 B};
+  \node[head] at (\xs,0) {웹 서버};
+  \node[head] at (\xd,0) {PostgreSQL};
+  \foreach \x in {\xa,\xb,\xs,\xd} \draw[gray!60] (\x,-0.35) -- (\x,-15.4);
+  \newcommand{\seqm}[4]{\draw[msg] (#1,#3) -- node[above,font=\scriptsize,align=center]{#4} (#2,#3);}
+  \newcommand{\seqr}[4]{\draw[ret] (#1,#3) -- node[above,font=\scriptsize,align=center]{#4} (#2,#3);}
+  \seqm{\xa}{\xs}{-1.0}{다음 샘플}
+  \seqm{\xb}{\xs}{-1.6}{다음 샘플 (동시)}
+  \seqm{\xs}{\xd}{-2.2}{[A] BEGIN; SELECT ... FOR UPDATE SKIP LOCKED}
+  \seqr{\xd}{\xs}{-2.8}{[A] sample 7 잠금}
+  \seqm{\xs}{\xd}{-3.4}{[B] BEGIN; SELECT ... FOR UPDATE SKIP LOCKED}
+  \seqr{\xd}{\xs}{-4.0}{[B] 잠긴 7은 건너뛰고 sample 9}
+  \seqm{\xs}{\xd}{-4.6}{[A] UPDATE sample (version 1), INSERT assignment; COMMIT}
+  \seqm{\xs}{\xd}{-5.2}{[B] UPDATE sample, INSERT assignment; COMMIT}
+  \seqr{\xs}{\xa}{-5.8}{sample 7, version 1}
+  \seqr{\xs}{\xb}{-6.4}{sample 9}
+  \node[draw,fill=yellow!10,align=center,font=\scriptsize,text width=12cm] at (7.1,-7.4)
+    {30분 경과: 만료 처리 작업이 A의 점유를 회수 (version 2)\\B가 sample 9를 마치고 sample 7을 배정받음 (version 3)};
+  \seqm{\xa}{\xs}{-8.6}{저장 (version 1)}
+  \seqm{\xs}{\xd}{-9.2}{BEGIN; UPDATE assignment ... (유효한 점유인지 확인)}
+  \seqr{\xd}{\xs}{-9.8}{0 rows}
+  \seqm{\xs}{\xd}{-10.4}{ROLLBACK}
+  \seqr{\xs}{\xa}{-11.0}{저장 거부: 다른 검수자가 이어받은 샘플}
+  \seqm{\xb}{\xs}{-11.8}{저장 (version 3, 승인)}
+  \seqm{\xs}{\xd}{-12.4}{BEGIN; 점유 종료 (1 row)}
+  \seqm{\xs}{\xd}{-13.0}{UPDATE sample ... WHERE version = 3 (1 row)}
+  \seqm{\xs}{\xd}{-13.6}{라벨 변경, 이력 저장; COMMIT}
+  \seqr{\xs}{\xb}{-14.4}{승인 완료}
+\end{tikzpicture}
+\caption{시퀀스 다이어그램: 동시 배정과 늦은 저장 (시나리오 2)}
+\label{fig:sequence}
+\end{figure}
+
+% =====================================================================
+\section{데이터베이스 설계}
+
+\subsection{ERD}
+테이블은 10개이며, 모두 전용 스키마 \code{labellock}에 만든다.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{LabelLock_erd.pdf}
+  \caption{ERD}
+  \label{fig:erd}
+\end{figure}
+
+\subsection{테이블 구성}
+아래 표의 ``좌표 CHECK''는 \code{0 <= x1 < x2 <= 1 AND 0 <= y1 < y2 <= 1}을 줄여 쓴 것이다.
+좌표는 사진 크기로 나눈 0--1 사이 값이다.
+
+\newcommand{\tbl}[2]{%
+\begin{table}[htbp]\centering\small\caption{#1}
+\begin{tabularx}{\linewidth}{l l l L}\toprule 컬럼 & 타입 & 제약조건 & 설명 \\\midrule #2 \bottomrule\end{tabularx}\end{table}}
+
+\tbl{detector 테이블: 예측을 만든 모델}{
+detector\_id & SERIAL & PK & 모델 번호 \\
+name, version & VARCHAR & NOT NULL, UNIQUE(name, version) & 모델 이름과 버전 \\
+note & TEXT & NULL 허용 & 메모 \\
+created\_at & TIMESTAMPTZ & NOT NULL & 등록 시각 \\}
+
+\tbl{object\_class 테이블: 물체 종류}{
+class\_id & SMALLINT & PK & 종류 번호 (0 Car, 1 Pedestrian, 2 Cyclist) \\
+name & VARCHAR(50) & NOT NULL, UNIQUE & 종류 이름 \\}
+
+\tbl{reviewer 테이블: 관리자와 검수자}{
+reviewer\_id & SERIAL & PK & 사용자 번호 \\
+name & VARCHAR(30) & NOT NULL, UNIQUE & 이름 (가상: admin, 검수자A--C) \\
+role & VARCHAR(10) & NOT NULL, CHECK(admin, reviewer) & 역할 \\}
+
+\tbl{sample 테이블: 사진 한 장과 검수 상태}{
+sample\_id & SERIAL & PK & 사진 번호 \\
+detector\_id & INT & FK, NOT NULL & 예측한 모델 \\
+file\_path & TEXT & NOT NULL, UNIQUE & 이미지 경로 (파일은 DB 밖에 둔다) \\
+width, height & INT & NOT NULL, CHECK(> 0) & 사진 크기 \\
+status & VARCHAR(10) & NOT NULL, CHECK & pending, claimed, on\_hold, approved \\
+version & INT & NOT NULL, DEFAULT 0 & 배정·회수·저장 때마다 1 증가 \\
+review\_priority & REAL & NOT NULL, CHECK(0--1) & 예측 신뢰도의 최솟값 (낮을수록 먼저) \\
+created\_at & TIMESTAMPTZ & NOT NULL & 등록 시각 \\}
+
+\tbl{prediction 테이블: 모델의 예측 원본 (변경하지 않음)}{
+pred\_id & BIGSERIAL & PK & 예측 번호 \\
+sample\_id & INT & FK, NOT NULL & 사진 \\
+box\_no & INT & NOT NULL, UNIQUE(sample\_id, box\_no) & 사진 안의 박스 순번 \\
+class\_id & SMALLINT & FK, NOT NULL & 예측한 종류 \\
+x1, y1, x2, y2 & NUMERIC(7,6) & NOT NULL, 좌표 CHECK & 박스 좌표 \\
+confidence & NUMERIC(4,3) & NOT NULL, CHECK(0--1) & 신뢰도 \\}
+
+\tbl{label 테이블: 사람이 검수하는 박스}{
+label\_id & BIGSERIAL & PK & 라벨 번호 \\
+sample\_id & INT & FK, NOT NULL & 사진 \\
+pred\_id & BIGINT & FK, UNIQUE, NULL 허용 & 원래 예측. 사람이 추가한 박스는 NULL \\
+class\_id & SMALLINT & FK, NOT NULL & 종류 \\
+x1, y1, x2, y2 & NUMERIC(7,6) & NOT NULL, 좌표 CHECK & 박스 좌표 \\
+is\_deleted & BOOLEAN & NOT NULL, DEFAULT FALSE & 삭제 표시 (이력 보존을 위해 지우지 않음) \\
+updated\_at & TIMESTAMPTZ & NOT NULL & 마지막 수정 시각 \\}
+
+\tbl{assignment 테이블: 사진 점유 기록}{
+assignment\_id & BIGSERIAL & PK & 점유 번호 \\
+sample\_id & INT & FK, NOT NULL & 사진 \\
+reviewer\_id & INT & FK, NOT NULL & 검수자 \\
+claimed\_at, expires\_at & TIMESTAMPTZ & NOT NULL, CHECK(expires > claimed) & 배정 시각과 기한 \\
+status & VARCHAR(10) & NOT NULL, CHECK & active, submitted, expired, released \\}
+
+\tbl{review\_log 테이블: 검수 이력}{
+log\_id & BIGSERIAL & PK & 이력 번호 \\
+sample\_id & INT & FK, NOT NULL & 사진 \\
+label\_id & BIGINT & FK, NULL 허용 & 바꾼 라벨. 승인·보류처럼 사진 단위면 NULL \\
+reviewer\_id & INT & FK, NOT NULL & 작업한 사람 \\
+action & VARCHAR(10) & NOT NULL, CHECK & create, update, delete, approve, hold, reopen \\
+before\_value, after\_value & JSONB & NULL 허용 & 변경 전후 박스 \\
+created\_at & TIMESTAMPTZ & NOT NULL & 작업 시각 \\}
+
+\tbl{release 테이블: 학습 데이터 버전}{
+release\_id & SERIAL & PK & 릴리스 번호 \\
+name & VARCHAR(50) & NOT NULL, UNIQUE & 이름 (v1 등) \\
+created\_by & INT & FK, NOT NULL & 만든 관리자 \\
+created\_at & TIMESTAMPTZ & NOT NULL & 만든 시각 \\}
+
+\tbl{release\_label 테이블: 릴리스 시점의 라벨 값}{
+release\_id & INT & PK, FK & 릴리스 \\
+label\_id & BIGINT & PK, FK & 원래 라벨 \\
+class\_id & SMALLINT & FK, NOT NULL & 당시 종류 \\
+x1, y1, x2, y2 & NUMERIC(7,6) & NOT NULL, 좌표 CHECK & 당시 좌표. 트리거로 UPDATE·DELETE 거부 \\}
+
+\subsection{정규화}
+모든 테이블은 기본키가 하나이고, 기본키가 아닌 컬럼은 기본키에만 함수 종속되며 다른 일반 컬럼에 종속되지 않는다.
+
+\begin{itemize}
+  \item \textbf{정보는 한 곳에만 둔다.} 모델 이름과 버전은 \code{detector}에만, 종류 이름은 \code{object\_class}에만, 사용자 이름과 역할은 \code{reviewer}에만 저장하고 다른 테이블은 번호(FK)로 참조한다. 예를 들어 \code{sample}에 모델 이름을 함께 두면 \code{sample\_id → detector\_id → name}의 이행 종속이 생기므로 분리했다.
+  \item \textbf{예측과 검수 결과를 나눴다.} 예측 원본(\code{prediction})은 불러온 뒤 바꾸지 않고, 사람이 고친 값은 \code{label}에 둔다. 둘을 비교해 수정 비율을 계산한다.
+  \item \textbf{점유와 이력은 따로 둔다.} 한 사진은 여러 번 배정되고 여러 번 고쳐지므로, 점유(\code{assignment})와 이력(\code{review\_log})을 사진과 1:N 관계의 테이블로 분리했다.
+\end{itemize}
+
+의도적으로 중복 저장한 곳은 두 곳이다.
+\code{sample.review\_priority}는 \code{prediction}에서 계산할 수 있지만, 배정 질의가 매번 집계하지 않고 인덱스로 바로 찾도록 불러올 때 한 번 계산해 저장한다. 예측은 불러온 뒤 바뀌지 않으므로 값이 어긋나지 않는다.
+\code{release\_label}의 종류와 좌표는 \code{label}의 값을 복사한 것이지만, 원본이 나중에 바뀌어도 릴리스 시점의 값을 보존하는 것이 목적이다.
+
+\subsection{무결성 제약조건}
+아래는 \code{sql/schema.sql}의 \code{label} 테이블이다.
+
+\begin{Verbatim}
+CREATE TABLE label (
+    label_id   BIGSERIAL PRIMARY KEY,
+    sample_id  INT NOT NULL REFERENCES sample,
+    pred_id    BIGINT UNIQUE,                    -- 사람이 추가한 박스는 NULL
+    class_id   SMALLINT NOT NULL REFERENCES object_class,
+    x1 NUMERIC(7,6) NOT NULL, y1 NUMERIC(7,6) NOT NULL,
+    x2 NUMERIC(7,6) NOT NULL, y2 NUMERIC(7,6) NOT NULL,
+    is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    FOREIGN KEY (pred_id, sample_id) REFERENCES prediction (pred_id, sample_id),
+    CHECK (0 <= x1 AND x1 < x2 AND x2 <= 1 AND 0 <= y1 AND y1 < y2 AND y2 <= 1)
+);
+\end{Verbatim}
+
+\begin{itemize}
+  \item \textbf{복합 FK}: \code{(pred\_id, sample\_id)}가 \code{prediction}의 같은 쌍을 참조하게 해, 라벨과 원래 예측이 반드시 같은 사진에 속하게 했다.
+  \item \textbf{NULL 처리}: \code{pred\_id}가 NULL이면 사람이 새로 그린 박스이다. PostgreSQL은 NULL끼리 같은 값으로 보지 않으므로 UNIQUE가 걸려 있어도 NULL은 여러 개 있을 수 있다. 꼭 있어야 하는 값에는 모두 NOT NULL을 걸었다.
+  \item \textbf{부분 UNIQUE}: \code{assignment (sample\_id) WHERE status = 'active'}로 한 사진의 유효한 점유를 하나로 제한한다.
+  \item \textbf{트리거}: \code{release\_label}에 UPDATE나 DELETE를 하면 \code{release\_label is immutable} 오류를 내서 릴리스를 바꿀 수 없게 했다.
+\end{itemize}
+
+% =====================================================================
+\section{질의와 인덱스}
+
+\subsection{기능--함수--질의 대응}
+명세서(\code{LabelLock\_spec.xlsx})의 ID로 연결했다. 질의는 34개이며 모두 실제 코드에 있다.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{l l l L}
+\toprule
+기능 & 함수 & 질의 & 설명 \\
+\midrule
+FEAT-01 & FUNC-01, 02, 15, 17 & QRY-01, 02, 30, 33 & 모델·종류 등록, 이름으로 ID 찾기, 선택 목록 \\
+FEAT-02 & FUNC-03 & QRY-03, 04, 05 & 사진·예측·라벨을 한 트랜잭션으로 불러오기 \\
+FEAT-03 & FUNC-04 & QRY-06, 07, 08 & 대기 사진 잠금 조회, 점유 상태 변경, 점유 기록 \\
+FEAT-03 & FUNC-05 & QRY-09, 10 & 만료 점유 회수, 사진을 대기로 되돌림 \\
+FEAT-04 & FUNC-06 & QRY-11--16, 25 & 점유 확인, version 비교, 라벨 수정·추가·삭제, 이력 \\
+FEAT-04 & FUNC-12, 13, 14 & QRY-25, 28, 29 & 검수 화면 조회, 내 점유 찾기, 정답과 비교 \\
+FEAT-05 & FUNC-07 & QRY-17, 18, 16 & 보류 사진 ID 순서 잠금, 대기로 되돌림, 이력 \\
+FEAT-06 & FUNC-08, 09, 16 & QRY-19, 20, 21, 32 & 릴리스 생성, 승인 라벨 복사, 내보내기, 목록 \\
+FEAT-07 & FUNC-10, 11, 18 & QRY-22, 23, 24, 31, 34 & 복합 검색, 수정 비율, 처리량, 상태별 수, 이력 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{주요 질의}
+
+\paragraph{QRY-06: 다음에 배정할 사진 (잠금과 건너뛰기)}
+\begin{Verbatim}
+SELECT sample_id FROM sample WHERE status = 'pending'
+ORDER BY review_priority, sample_id LIMIT 1
+FOR UPDATE SKIP LOCKED;
+\end{Verbatim}
+신뢰도가 가장 낮은 대기 사진 한 장을 잠근다. 다른 트랜잭션이 이미 잠근 행은 기다리지 않고 건너뛰므로 동시 요청이 서로 다른 사진을 받는다.
+
+\paragraph{QRY-12: version을 비교하는 상태 변경 (갱신 손실 방지)}
+\begin{Verbatim}
+UPDATE sample SET status = %s, version = version + 1
+WHERE sample_id = %s AND version = %s AND status = 'claimed';
+\end{Verbatim}
+화면이 받아 둔 version과 지금 version이 같을 때만 1행이 바뀐다. 0행이면 트랜잭션 전체를 롤백한다.
+
+\paragraph{QRY-23: 모델·종류별 수정 비율 (CTE, 집계, JOIN)}
+\begin{Verbatim}
+WITH reviewed AS (
+  SELECT s.detector_id, p.class_id,
+         (l.is_deleted OR l.class_id <> p.class_id
+          OR (l.x1, l.y1, l.x2, l.y2) IS DISTINCT FROM (p.x1, p.y1, p.x2, p.y2)) AS modified
+  FROM prediction p
+  JOIN label l ON l.pred_id = p.pred_id
+  JOIN sample s ON s.sample_id = p.sample_id
+  WHERE s.status = 'approved')
+SELECT d.name, d.version, c.name AS class_name,
+       COUNT(*) AS boxes, ROUND(AVG(modified::int), 3) AS modify_rate
+FROM reviewed r
+JOIN detector d ON d.detector_id = r.detector_id
+JOIN object_class c ON c.class_id = r.class_id
+GROUP BY d.name, d.version, c.name ORDER BY modify_rate DESC;
+\end{Verbatim}
+승인된 사진에서 예측 박스가 지워졌거나, 종류나 좌표가 바뀐 비율을 모델과 종류별로 구한다. 비율이 높을수록 모델이 약한 종류이다.
+
+\subsection{인덱스와 실행 계획}
+\begin{Verbatim}
+CREATE INDEX idx_sample_queue ON sample (review_priority, sample_id)
+    WHERE status = 'pending';
+\end{Verbatim}
+배정 질의는 대기 사진 중 우선순위가 가장 낮은 한 행만 필요하다. 대기 사진만 담고 우선순위 순으로 정렬된 부분 인덱스를 두면, 전체를 읽고 정렬하지 않고 맨 앞 한 행만 꺼낸다.
+아래는 사진 2,000장, 예측 8,886개에서 \code{python demo.py index}로 측정한 QRY-06의 실행 계획이다. 트랜잭션 안에서 인덱스를 지우고 잰 뒤 롤백해 원래대로 돌렸다.
+
+\begin{Verbatim}
+-- 인덱스 없음
+Limit (actual time=0.670..0.671 rows=1)
+  ->  LockRows
+        ->  Sort  Sort Key: review_priority, sample_id
+              ->  Seq Scan on sample (rows=1500)
+                    Filter: ((status)::text = 'pending'::text)
+                    Rows Removed by Filter: 500
+Execution Time: 0.687 ms
+
+-- 인덱스 있음
+Limit (actual time=0.026..0.027 rows=1)
+  ->  LockRows
+        ->  Index Scan using idx_sample_queue on sample (rows=1)
+Execution Time: 0.042 ms
+\end{Verbatim}
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+질의 & 인덱스 없음 & 인덱스 있음 \\
+\midrule
+QRY-06 배정 & Seq Scan + Sort, 약 0.6--0.7 ms & Index Scan, 약 0.02--0.04 ms \\
+QRY-22 검색 & Seq Scan, 약 4.9 ms & Bitmap Index Scan, 약 3.5 ms \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+배정 질의는 전체 탐색과 정렬이 사라져 약 15--30배 빨라졌다. 검색 질의(QRY-22)는 대기 사진 인덱스와 예측의 종류 인덱스를 쓰도록 바뀌었지만, 조건에 맞는 사진의 라벨 수를 모두 세어야 해서 차이가 작다. 시간은 실행할 때마다 조금씩 다르며, 시연 영상에서는 검색이 거의 빨라지지 않은 경우도 있었다.
+
+\subsection{SQL 인젝션 방지}
+모든 질의는 psycopg의 매개변수 바인딩으로 실행한다. 사용자 입력은 SQL 문자열에 이어 붙이지 않고 값으로만 전달하며, psycopg 3은 문장과 값을 서버에 따로 보내고 반복되는 질의는 자동으로 Prepared Statement로 만든다.
+
+\begin{Verbatim}
+# labellock/report.py (검색 조건은 이름 붙은 매개변수로만 들어간다)
+WHERE (%(status)s::varchar IS NULL OR s.status = %(status)s)
+...
+self.conn.execute(SEARCH, dict(status=status, detector_id=detector_id, ...))
+\end{Verbatim}
+
+검색 주소에 \code{status=' OR 1=1 --}를 넣어도 이 문자열이 상태 값으로만 비교되어 ``조건에 맞는 샘플이 없습니다''가 표시되었다. 또한 웹 서버는 요청마다 선택된 사용자의 역할을 DB에서 확인해, 검수자가 통계 화면에 들어가면 거부한다.
+
+% =====================================================================
+\section{트랜잭션과 동시성}
+
+\subsection{트랜잭션 범위}
+연결은 autocommit으로 열고, 여러 문장을 묶을 때만 \code{with conn.transaction():} 블록을 쓴다. 블록 하나가 트랜잭션 하나이며, 안에서 오류가 나면 블록 전체가 롤백된다.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{l l L}
+\toprule
+작업 & 묶은 질의 & 이유 \\
+\midrule
+예측 불러오기 & QRY-03--05 & 폴더 일부만 들어간 상태를 막는다. \\
+배정 & QRY-06--08 & 잠금, 상태 변경, 점유 기록이 함께 이뤄져야 한다. \\
+저장 & QRY-11--16 & 라벨만 바뀌고 이력이 없거나, 승인됐는데 라벨이 그대로인 상태를 막는다. \\
+일괄 재검수 & QRY-16--18 & 여러 사진을 한꺼번에 되돌린다. \\
+릴리스 생성 & QRY-19--20 & 릴리스와 라벨 복사가 함께 남거나 함께 없어야 한다. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{Verbatim}
+# labellock/review.py, claim_sample (FUNC-04). 블록 하나가 트랜잭션 하나다.
+with self.conn.transaction():
+    row = self.one("""SELECT sample_id FROM sample WHERE status = 'pending'
+                      ORDER BY review_priority, sample_id LIMIT 1
+                      FOR UPDATE SKIP LOCKED""")                     # QRY-06
+    version = self.one("""UPDATE sample SET status = 'claimed',
+                              version = version + 1
+                          WHERE sample_id = %s RETURNING version""", ...)  # QRY-07
+    self.run("""INSERT INTO assignment (...) VALUES (...)""", ...)   # QRY-08
+\end{Verbatim}
+
+\subsection{격리 수준}
+\begin{center}
+\begin{tabularx}{\linewidth}{l l L}
+\toprule
+작업 & 격리 수준 & 이유 \\
+\midrule
+배정, 저장, 회수, 재검수 & READ COMMITTED & 최신 상태를 봐야 하고, 충돌은 잠금과 version으로 막는다. \\
+릴리스 생성 & REPEATABLE READ & 한 시점의 승인 목록으로만 만든다. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+배정과 저장은 누가 방금 사진을 가져갔는지, version이 바뀌었는지처럼 최신 상태를 봐야 하므로 기본 수준인 READ COMMITTED를 쓴다. 겹치는 문제는 행 잠금과 조건부 UPDATE가 막으므로 더 높은 수준이 필요하지 않다.
+릴리스는 ``이 시점에 승인된 라벨 모음''이어야 하므로 REPEATABLE READ로 만든다. 만드는 도중 다른 사진이 승인되어도 그 사진은 다음 릴리스에 들어간다. 현재 구현은 라벨을 SQL 한 문장으로 복사하므로 READ COMMITTED로도 목록이 섞이지는 않지만, 이 규칙을 분명히 하고 이후 검사나 조회가 추가되어도 같은 시점을 보도록 정했다.
+SERIALIZABLE은 충돌 시 재시도 부담이 커서 쓰지 않았다.
+
+시연에서는 REPEATABLE READ 트랜잭션 안에서 승인된 사진을 세어 422장을 확인한 뒤, 다른 창에서 한 장을 승인해도 422장으로 조회되고, COMMIT 후에 423장이 되는 것을 보였다.
+
+\subsection{갱신 손실 방지}
+행 잠금은 배정하거나 저장하는 짧은 순간에만 유지된다. 작업자가 사진을 연 채로 30분을 쓰는 동안 잠금을 유지하면 그동안 DB 연결과 트랜잭션을 열어 두어야 하므로, 점유 상태와 기한을 \code{assignment}에 저장하고 저장 시점에 두 가지를 확인한다.
+
+\begin{enumerate}
+  \item \textbf{QRY-11}: 내 점유가 아직 유효한지 (\code{status = 'active' AND expires\_at > now()})
+  \item \textbf{QRY-12}: 사진의 version이 내가 받은 값 그대로인지
+\end{enumerate}
+
+배정, 만료 회수, 저장 때마다 version이 오르므로, 담당자가 바뀐 뒤의 늦은 저장은 둘 중 하나에서 0행이 되어 롤백된다. 같은 사람이 같은 사진을 다시 배정받은 경우에도 예전 화면의 version이 달라 저장이 거부된다.
+
+\subsection{교착 상태 처리}
+보류 사진을 한꺼번에 되돌릴 때는 여러 행을 잠그므로, 두 관리자가 겹치는 사진을 다른 순서로 잠그면 교착이 생길 수 있다. 모든 트랜잭션이 \code{ORDER BY sample\_id FOR UPDATE}로 같은 순서로 잠가 예방하고, 그래도 \code{DeadlockDetected}가 나면 롤백 후 최대 3회 다시 시도한다.
+만료 회수와 저장도 \code{assignment → sample} 순서로 잠가 서로 엇갈리지 않게 했다.
+
+\begin{Verbatim}
+for attempt in range(retries + 1):
+    try:
+        with self.conn.transaction():
+            ids = self.all("""SELECT sample_id FROM sample
+                              WHERE sample_id = ANY(%s) AND status = 'on_hold'
+                              ORDER BY sample_id FOR UPDATE""", ids)  # 항상 같은 순서
+            ...
+        return len(ids)
+    except errors.DeadlockDetected:   # 교착이면 롤백되고 다시 시도
+        if attempt == retries:
+            raise
+\end{Verbatim}
+
+\subsection{실패 시 롤백}
+\begin{itemize}
+  \item \textbf{제약조건 위반}: 저장 중 박스 하나가 CHECK에 걸리면 같은 트랜잭션의 다른 라벨 변경, 상태 변경, 이력이 모두 취소되고 사용자에게 ``변경 사항이 저장되지 않았습니다''를 보여 준다.
+  \item \textbf{잘못된 예측 파일}: 불러오기 중 한 줄이라도 잘못되면 파일 이름과 줄 번호를 알려 주고 폴더 전체를 취소한다.
+  \item \textbf{강제 종료}: 릴리스 생성 중 COMMIT 직전에 프로그램이 꺼지면 연결이 끊기면서 PostgreSQL이 열린 트랜잭션을 롤백해, \code{release}와 \code{release\_label}에 행이 남지 않는다.
+\end{itemize}
+
+% =====================================================================
+\section{테스트 결과}
+
+\subsection{테스트 명세와 결과}
+\code{python demo.py all}로 실제 데이터베이스에서 상황을 일으켜 확인했다. 로컬 PostgreSQL 16과 실습 서버에서 모두 통과했다.
+
+\begin{center}
+\scriptsize
+\begin{tabularx}{\linewidth}{l l L L L c}
+\toprule
+ID & 요구사항 & 입력 & 기대 결과 & 실제 결과 & 통과 \\
+\midrule
+TEST-01 & REQ-01, 02, 05, 08, 09, 10 & 불러오기 → 배정 → 수정·승인 → 릴리스 → 내보내기 & 승인 사진의 라벨만 복사되고 파일 수가 승인 사진 수와 같음 & 10건 추가 등록, 웹에서 승인·보류, v1에 승인 사진 422장의 라벨 복사, 라벨 파일 422개 & O \\
+TEST-02 & REQ-03 & 두 연결이 동시에 배정 요청, 20회 반복 & 서로 다른 사진, 사진마다 유효 점유 1건 & 40건 모두 다른 사진, 중복 점유 0건 & O \\
+TEST-03 & REQ-04, 06 & A 배정 → 기한 만료 → B 배정 → A가 예전 version으로 저장 & A의 저장 거부, B의 점유 유지 & 거부됨, 라벨·이력·version이 저장 전과 같음 & O \\
+TEST-04 & REQ-05, 11 & 박스 3개 중 하나의 x2 = 1.2 & 전체 롤백 & CHECK 위반으로 거부, 나머지 두 박스와 상태도 그대로 & O \\
+TEST-05 & REQ-02, 11 & 신뢰도 1.5가 섞인 예측 폴더 & 파일·줄 번호 출력, 건수 그대로 & 002012.txt 13번째 줄에서 거부, 세 테이블 건수 그대로 & O \\
+TEST-06 & REQ-08 & 릴리스 생성 중 COMMIT 직전 강제 종료, 릴리스 수정 & 행 0건, 수정 거부 & 2,000행 이상 복사 후 종료, 남은 행 0건, UPDATE·DELETE 거부 & O \\
+TEST-07 & REQ-07 & 겹치는 보류 50건을 반대 순서로 동시에 재검수 & 교착 없이 또는 재시도 후 완료 & 50건이 한 번씩 처리, 일부러 만든 교착 1회도 재시도 후 완료 & O \\
+TEST-08 & REQ-12 & 인덱스 전후 EXPLAIN ANALYZE & Seq Scan → Index Scan, 시간 감소 & QRY-06 약 0.7 → 0.04 ms, QRY-22 약 4.9 → 3.5 ms & O \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{시연 상황별 결과}
+시연은 실습 서버 DB를 쓰는 영상과 내 PC의 DB를 쓰는 영상 두 개로 진행했다.
+
+\paragraph{정상 실행과 결과 검증}
+GitHub에서 코드를 받아 스키마 생성과 초기 데이터 입력을 실행하고, 테이블 10개와 사진 2,000장, 예측 8,886개가 들어간 것을 확인했다.
+검수자가 잘못된 박스를 지우고, 위치를 고치고, 놓친 차를 추가한 뒤 승인하자 ``수정 1, 추가 1, 삭제 1''이 표시되었다(그림~\ref{fig:review}).
+DB에서 지운 박스는 \code{is\_deleted = t}, 추가한 박스는 \code{pred\_id}가 NULL이었고, \code{review\_log}에 삭제, 수정, 추가, 승인 이력이 한 시각으로 함께 남았다.
+이어서 릴리스 v1을 만들고 \code{data.yaml}, \code{images/}, \code{labels/}로 내보냈으며, 관리자 통계 화면에서 수정 비율을 확인했다(그림~\ref{fig:stats}).
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.85\linewidth]{demo_review.png}
+  \caption{검수 결과 저장: 수정 1, 추가 1, 삭제 1}
+  \label{fig:review}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.85\linewidth]{demo_stats.png}
+  \caption{관리자 통계: 상태별 사진 수와 모델·종류별 수정 비율}
+  \label{fig:stats}
+\end{figure}
+
+\paragraph{동시 트랜잭션}
+두 브라우저에서 검수자 A와 B로 거의 동시에 [다음 샘플]을 눌러 서로 다른 사진을 받았다(그림~\ref{fig:demo}).
+화면 조작만으로는 정확히 같은 순간에 누를 수 없으므로, 시험 프로그램이 두 DB 연결을 \code{Barrier}로 맞춰 동시에 요청하게 하고 20번 반복해 40장이 모두 다른 것을 확인했다.
+또한 REPEATABLE READ 트랜잭션 도중 다른 사람이 승인해도 조회 결과가 바뀌지 않음을 확인했다(422장 → COMMIT 후 423장).
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{demo_concurrent.png}
+  \caption{동시 요청: 검수자 A는 \#2008, 검수자 B는 \#2012를 배정받음}
+  \label{fig:demo}
+\end{figure}
+
+\paragraph{잘못된 입력}
+같은 모델을 두 번 등록하자 UNIQUE 위반으로 ``이미 등록된 모델입니다''가 나왔다.
+신뢰도 1.5가 섞인 예측 폴더는 \code{002012.txt 13번째 줄} 오류와 함께 거부되어 사진 수가 2,000장 그대로였고, 정상 폴더를 불러오자 2,010장이 되었다.
+범위를 벗어난 좌표를 저장하면 CHECK 위반으로 함께 저장하던 박스까지 모두 취소되었고, 검색 주소에 넣은 SQL 인젝션 문장은 글자로만 처리되었다.
+
+\paragraph{실행 중 중단(롤백)}
+\code{manage.py release --name v2 --pause-before-commit}으로 라벨 2,262행을 복사한 뒤 COMMIT 직전에 멈추고 Ctrl+C로 종료했다. 이후 \code{release}에서 v2를 조회하면 0건이었다. 만든 릴리스 v1에 \code{UPDATE}를 실행하면 트리거가 \code{release\_label is immutable} 오류로 거부했다.
+
+% =====================================================================
+\section{결론}
+LabelLock은 여러 사람이 모델 예측을 검수할 때 생기는 중복 작업, 갱신 손실, 부분 저장, 학습 데이터 변경을 데이터베이스의 잠금, 조건부 갱신, 트랜잭션, 제약조건, 트리거로 막았다. 이 규칙들을 실제 DB에서 일부러 일으켜 확인했고, 실습 서버와 내 PC에서 같은 결과를 얻었다.
+
+\paragraph{한계}
+\begin{itemize}
+  \item 로그인과 비밀번호 해시가 없다. 화면에서 사용자를 고르고 역할만 DB에서 확인하므로, 외부에 공개된 서버에서 그대로 운영할 수 없다.
+  \item 라벨 형식은 2차원 박스만 지원한다.
+  \item 한 사진은 한 명이 검수하며, 두 사람이 교차로 확인하는 2단계 승인이 없다.
+  \item 승인한 사진을 다시 검수로 되돌리는 기능이 없다. 보류한 사진만 되돌릴 수 있다.
+  \item 작업 중 30분이 지나면 저장이 거부되며, 작업 중에 기한을 늘려 주지 않는다.
+  \item 예측은 실제 모델의 결과가 아니라 공개 데이터셋의 정답을 변형한 가상 데이터이다. 기존 라벨링 도구와 작업 속도나 사용성을 직접 비교하지는 않았다.
+\end{itemize}
+
+\paragraph{개선할 점}
+로그인과 비밀번호 해시, 승인 취소와 2단계 승인, 작업 중 기한 연장을 추가하고, 신뢰도가 높은데 틀린 예측도 찾도록 일부 사진을 무작위로 섞어 배정하는 기능을 넣을 수 있다. 실제 모델의 예측으로 수정 비율을 모아 재학습 전후를 비교하면 이 프로그램이 모델 개선에 주는 효과를 확인할 수 있다.
+
+% =====================================================================
+\clearpage
+\appendix
+\section{저장소와 시연 동영상}
+\begin{itemize}
+  \item 저장소: \url{\repourl}
+  \item 시연 동영상 (실습 서버 DB): \url{\videoserver}
+  \item 시연 동영상 (내 PC의 DB, 전체 기능): \url{\videolocal}
+\end{itemize}
+
+\end{document}
